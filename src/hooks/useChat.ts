@@ -1,54 +1,72 @@
-import { useState, useCallback } from 'react';
-import { sendMessage, type DifyChatResponse } from '../lib/dify';
+import { useState, useCallback, useEffect } from 'react';
+import { sendMessage } from '../lib/dify';
+import type { ChatMessage } from '../types';
+import type { Session } from './useSessions';
 
-export interface ChatMessage {
-  id: string;
-  role: 'user' | 'assistant';
-  content: string;
-}
+export type { ChatMessage };
 
-export function useChat() {
-  const [messages, setMessages] = useState<ChatMessage[]>([]);
+export function useChat(
+  activeSession: Session | null,
+  onSessionUpdate: (id: string, patch: Partial<Pick<Session, 'messages' | 'conversationId' | 'title'>>) => void
+) {
   const [isLoading, setIsLoading] = useState(false);
-  const [conversationId, setConversationId] = useState('');
   const [error, setError] = useState<string | null>(null);
 
-  const send = useCallback(async (content: string) => {
-    const userMessage: ChatMessage = {
-      id: crypto.randomUUID(),
-      role: 'user',
-      content,
-    };
+  useEffect(() => {
+    setError(null);
+    setIsLoading(false);
+  }, [activeSession?.id]);
 
-    setMessages((prev) => [...prev, userMessage]);
+  const send = useCallback(async (content: string) => {
+    if (!activeSession) return;
+
+    const userMsg: ChatMessage = { id: crypto.randomUUID(), role: 'user', content };
+    const messagesWithUser = [...activeSession.messages, userMsg];
+
+    onSessionUpdate(activeSession.id, {
+      messages: messagesWithUser,
+      conversationId: activeSession.conversationId,
+      ...(activeSession.messages.length === 0 && {
+        title: content.length > 22 ? content.slice(0, 22) + '…' : content,
+      }),
+    });
+
     setIsLoading(true);
     setError(null);
 
     try {
-      const response: DifyChatResponse = await sendMessage(content, conversationId);
-
-      setConversationId(response.conversation_id);
-
-      const assistantMessage: ChatMessage = {
+      const response = await sendMessage(content, activeSession.conversationId);
+      const assistantMsg: ChatMessage = {
         id: response.message_id,
         role: 'assistant',
         content: response.answer,
       };
-
-      setMessages((prev) => [...prev, assistantMessage]);
+      onSessionUpdate(activeSession.id, {
+        messages: [...messagesWithUser, assistantMsg],
+        conversationId: response.conversation_id,
+      });
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'An error occurred';
-      setError(message);
+      onSessionUpdate(activeSession.id, {
+        messages: activeSession.messages,
+        conversationId: activeSession.conversationId,
+      });
+      setError(err instanceof Error ? err.message : 'An error occurred');
     } finally {
       setIsLoading(false);
     }
-  }, [conversationId]);
+  }, [activeSession, onSessionUpdate]);
 
   const reset = useCallback(() => {
-    setMessages([]);
-    setConversationId('');
+    if (!activeSession) return;
+    onSessionUpdate(activeSession.id, { messages: [], conversationId: '' });
     setError(null);
-  }, []);
+  }, [activeSession, onSessionUpdate]);
 
-  return { messages, isLoading, error, send, reset };
+  return {
+    messages: activeSession?.messages ?? [],
+    isLoading,
+    error,
+    send,
+    reset,
+  };
 }
